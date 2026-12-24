@@ -1,34 +1,43 @@
 """Fastest run-length decoder for the make.fun bounty.
 
-The input line is pairs like a3b12c1. Two byte translations split it into
-the two planes the decoder needs:
+Two byte translations split the input line (pairs like a3b12c1) into the
+planes the decoder needs. Turning every letter into the struct type
+character 's' gives s3s12s1; dropping the first character and appending
+'s' shifts each 's' behind its count, producing the struct format
+3s12s1s. Deleting the digits leaves the letters, in pair order.
 
-* Turning every letter into the struct type character 's' gives s3s12s1;
-  dropping the first character and appending 's' shifts each 's' behind
-  its count, producing the struct format 3s12s1s.
-* Deleting the digits leaves the letters, in pair order.
-
-Each format item then takes one argument: a long block of that pair's
-letter. struct.pack copies only the first count bytes of the block, so
-one C pack call expands every run at once. operator.itemgetter gathers
-the per-pair blocks in C as well, so no Python loop touches a pair.
-
-Blocks hold 32768 copies, more than any count in the large tests. A
-count above that would make pack pad the run with NUL bytes, which the
+Each format item then takes one argument: a 32768-letter block of that
+pair's letter, gathered by itemgetter in C. pack copies only the first
+count bytes of each block, so one C pack call expands every run at
+once. A count above 32768 would pad its run with NUL bytes, which
 decoded text can never contain, so that case is detected and redone
-with million-letter blocks (the one-pair k1000000 example needs them).
+with blocks as long as the whole answer.
 """
 
-from operator import itemgetter
-from os import _exit, environ, listdir, writev
-from struct import pack
+# itemgetter and pack are the very objects operator and struct re-export;
+# importing the C modules directly skips loading those two Python wrapper
+# modules, which costs about a millisecond of cold start.
+from _operator import itemgetter
+from _struct import pack
+from os import (
+    O_CREAT,
+    O_RDONLY,
+    O_TRUNC,
+    O_WRONLY,
+    _exit,
+    environ,
+    listdir,
+    open as open_fd,
+    read,
+    writev,
+)
 
 input_dir = environ.get("MAKEFUN_INPUT_DIR", "/input")
 output_dir = environ.get("MAKEFUN_OUTPUT_DIR", "/output")
 
 name = listdir(input_dir)[0]
-with open(input_dir + "/" + name, "rb") as handle:
-    data = handle.read()
+# At most 100,000 pairs of at most 8 bytes, so one 1 MiB read holds the line.
+data = read(open_fd(input_dir + "/" + name, O_RDONLY), 1048576)
 
 fmt = data.translate(
     bytes.maketrans(b"abcdefghijklmnopqrstuvwxyz", b"s" * 26), b"\n"
@@ -51,7 +60,9 @@ if b"\0" in result:
     blocks = {code: bytes([code]) * len(result) for code in set(letters)}
     result = pack(fmt, *map(blocks.__getitem__, letters))
 
-with open(output_dir + "/" + name[:-3] + ".out", "wb") as handle:
-    writev(handle.fileno(), [result, b"\n"])
+writev(
+    open_fd(output_dir + "/" + name[:-3] + ".out", O_WRONLY | O_CREAT | O_TRUNC, 0o644),
+    [result, b"\n"],
+)
 
 _exit(0)
